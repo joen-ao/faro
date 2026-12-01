@@ -12,6 +12,8 @@ const MAX_BYTES = 5 * 1024 * 1024;
 export async function POST(req: Request) {
   const denied = requireAppAccess(req);
   if (denied) return denied;
+  const kind = new URL(req.url).searchParams.get("kind");
+  if (kind !== "email" && kind !== "phone") return NextResponse.json({ ok: false, error: "kind debe ser email o phone" }, { status: 400 });
   let text = "";
   if ((req.headers.get("content-type") ?? "").includes("multipart/form-data")) {
     const form = await req.formData().catch(() => null);
@@ -24,7 +26,7 @@ export async function POST(req: Request) {
     if (text.length > MAX_BYTES) return NextResponse.json({ ok: false, error: "El archivo pesa más de 5 MB." }, { status: 413 });
   }
   return withDb(async (db) => {
-    const r = await importRneResult(db, text);
+    const r = await importRneResult(db, kind, text);
     return NextResponse.json(r, { status: r.ok ? 200 : 422 });
   });
 }

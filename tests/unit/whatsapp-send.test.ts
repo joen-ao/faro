@@ -64,7 +64,7 @@ describe("F24 · selection and sending", () => {
     if (o.phone !== null) await db.insert(contactPoints).values({ companyId: c!.id, type: "phone", value: phone, isGeneric: o.generic ?? false, sourceChannel: o.reps ? "reps" : "rues" });
     // F55: personal mobiles need a recent RNE check; tests default to a clear one.
     if (o.phone !== null && (o.rne ?? "clear") !== "none" && /^\+573\d{9}$/.test(phone))
-      await db.insert(rneChecks).values({ kind: "phone", value: phone, excluded: o.rne === "excluded", source: "csv", checkedAt: new Date("2026-10-20T00:00:00Z") }).onConflictDoNothing();
+      await db.insert(rneChecks).values({ kind: "phone", value: phone, excluded: o.rne === "excluded", source: "csv", checkedAt: new Date("2026-10-24T09:00:00Z") }).onConflictDoNothing();
     const [l] = await db.insert(leads).values({ companyId: c!.id, huntId, status: "fit", primarySource: o.reps ? "reps" : "rues", fitScore: 80 - n, slug: `wa-${n}` }).returning();
     return { leadId: l!.id, companyId: c!.id };
   };
@@ -157,8 +157,8 @@ describe("F55 · WhatsApp needs a clear RNE check for personal mobiles", () => {
       await db.insert(companySources).values({ companyId: c!.id, sourceChannel: "reps", externalId: `r-${i}`, isMock: false });
       await db.insert(contactPoints).values({ companyId: c!.id, type: "phone", value: phone, isGeneric: generic, sourceChannel: "reps" });
       await db.insert(leads).values({ companyId: c!.id, huntId, status: "fit", primarySource: "reps", fitScore: 90 - i, slug: `rne-${i}` });
-      if (rne === "excluded") await db.insert(rneChecks).values({ kind: "phone", value: phone, excluded: true, source: "csv", checkedAt: new Date("2026-10-20T00:00:00Z") });
-      if (rne === "stale") await db.insert(rneChecks).values({ kind: "phone", value: phone, excluded: false, source: "csv", checkedAt: new Date("2026-08-01T00:00:00Z") });
+      if (rne === "excluded") await db.insert(rneChecks).values({ kind: "phone", value: phone, excluded: true, source: "csv", checkedAt: new Date("2026-10-24T09:00:00Z") });
+      if (rne === "stale") await db.insert(rneChecks).values({ kind: "phone", value: phone, excluded: false, source: "csv", checkedAt: new Date("2026-10-22T00:00:00Z") });
     }
   }, 60_000);
   afterAll(async () => {

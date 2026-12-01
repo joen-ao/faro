@@ -1,7 +1,7 @@
 import { and, desc, eq, exists, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { appSettings, companies, companySources, contactPoints, leads, messages, rneChecks } from "@/db/schema";
-import { RNE_MAX_AGE_DAYS } from "@/features/compliance/rne";
+import { RNE_MAX_AGE_HOURS } from "@/features/compliance/rne";
 import type { AppDb } from "@/db/types";
 import { checkSendWindow } from "@/features/compliance/windows";
 import { getSendWindow } from "@/features/settings/send-window";
@@ -122,7 +122,7 @@ export async function dailyCandidates(db: AppDb, setting: DailyOutreachSetting, 
 
 /** F55 · Fit independents with an email whose RNE check is recent and clear, never contacted. */
 export async function independentCandidates(db: AppDb, setting: DailyOutreachSetting, limit: number, now: Date): Promise<string[]> {
-  const since = new Date(now.getTime() - RNE_MAX_AGE_DAYS * 86_400_000);
+  const since = new Date(now.getTime() - RNE_MAX_AGE_HOURS * 3_600_000);
   const conds = [eq(leads.status, "fit"), eq(leads.isDemo, false), eq(companies.isDemo, false), eq(companies.isLegalEntity, false)];
   if (setting.huntIds?.length) conds.push(inArray(leads.huntId, setting.huntIds));
   const touched = db
@@ -214,7 +214,7 @@ export async function runDailyOutreach(
       }
     }
   }
-  // F55: then independents (natural persons) whose email passed the CRC RNE check in the last 30 days.
+  // F55: then independents (natural persons) whose email passed the CRC RNE check in the last 24 hours.
   if (candidates.length < remaining) {
     for (const leadId of await independentCandidates(db, setting, remaining - candidates.length, now)) {
       if (candidates.length >= remaining) break;

@@ -72,7 +72,7 @@ export default async function SendWindowSettingsPage() {
           sendEnabled={env.SEND_ENABLED === true}
           cronConfigured={!!env.CRON_SECRET}
         />
-        <RneSection pending={rne.pending} clear={rne.clear} excluded={rne.excluded} />
+        <RneSection pendingEmails={rne.pendingEmails} pendingPhones={rne.pendingPhones} clear={rne.clear} excluded={rne.excluded} />
       </div>
     </main>
   );
