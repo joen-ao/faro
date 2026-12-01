@@ -234,12 +234,7 @@ export async function assess(
     }
   }
   const unverifiedLegal = ctx.company.isLegalEntity && !ctx.legalVerified;
-  if (enabled && unverifiedLegal && !ctx.allowUnverifiedLegal) {
-    blocks.push({
-      rule: "legal_unverified",
-      message: "Naturaleza jurídica por verificar (sin RUES/REPS): no se envía de verdad hasta confirmarla o permitirlo en el ICP.",
-    });
-  }
+  // F56 (owner's decision): a company without RUES/REPS proof is still written to; the UI keeps showing "por verificar".
   if (extra.body !== undefined && channel === "email") {
     const links = buildLinks({ id: ctx.lead.id, slug: ctx.lead.slug, primarySource: ctx.lead.primarySource }, "email", value, env);
     if (!extra.body.includes(links.optOutUrl)) {
@@ -271,6 +266,8 @@ export interface PreviewResult {
   assessment: Assessment;
   message: Pick<GeneratedMessage, "subject" | "text" | "html" | "diagnosticUrl" | "optOutUrl" | "sourceLabel" | "senderIdentified" | "replyTo"> | null;
   isMockAi: boolean;
+  /** F56 · The AI failed and the general template was used instead. */
+  aiError?: string;
   /** Sender as the recipient will see it (EMAIL_FROM). */
   from: string | null;
   sendEnabled: boolean;
@@ -297,7 +294,8 @@ export function clearPreviewCache() {
 /** Builds the (editable) message and the live compliance verdict. `generate:false` only evaluates. */
 export async function previewOutreach(
   db: AppDb,
-  input: { leadId: string; channel?: ContactChannel; generate?: boolean; asOf?: string; refresh?: boolean },
+  /** `templateOnAiError` (F56): when the AI fails, use the general template instead of failing (automatic sends only). */
+  input: { leadId: string; channel?: ContactChannel; generate?: boolean; asOf?: string; refresh?: boolean; templateOnAiError?: boolean },
   deps: OutreachDeps,
   nowArg: Date = new Date(),
 ): Promise<PreviewResult> {
@@ -312,6 +310,7 @@ export async function previewOutreach(
 
   let message: PreviewResult["message"] = null;
   let isMockAi = false;
+  let aiError: string | null = null;
   if (input.generate !== false && channel && recipient) {
     if (!ctx.icp || !ctx.workspace) throw new OutreachError("El lead no pertenece a una búsqueda con ICP y workspace", 422);
     const fullOffer = await loadEffectiveOffer(db, ctx.icp.offer);
@@ -324,16 +323,17 @@ export async function previewOutreach(
     // F54: no finding -> the general services email (template, no AI) for fit legal entities with a generic mailbox.
     // F55: an independent gets it only with an email that passed the RNE check.
     const rneClearEmail = channel === "email" && !ctx.company.isLegalEntity && !!recipient && (await rneStatus(db, recipient, now)) === "clear";
-    const gen = channel === "email" && !cold ? generalLeadEligibility(ctx, { rneClearEmail }) : null;
+    const gen = channel === "email" ? generalLeadEligibility(ctx, { rneClearEmail }) : null;
     // The whole catalog: the hunt's own offer may not include the segment's services.
     const catalog = gen?.ok ? (await getServiceCatalog(db)).services : [];
-    const general =
+    const generalEmail =
       gen?.ok
         ? (() => {
             const services = gen.segment.services.map((id) => catalog.find((s) => s.id === id)).filter((s): s is NonNullable<typeof s> => !!s);
             return services.length ? { segmentLabel: gen.segment.label, pain: gen.segment.pain, health: gen.segment.id === "salud", services: services.map((s) => ({ id: s.id, name: s.name, outcome: s.outcome, ...(s.proof ? { proof: s.proof } : {}) })) } : null;
           })()
         : null;
+    const general = cold ? null : generalEmail;
     const sellerName = offer.company ?? null;
     const improvements = channel === "email" ? leadImprovements(ctx, offer) : [];
     // Draft cache per lead/channel/recipient/pitch: repeated previews do not spend AI again.
@@ -343,13 +343,24 @@ export async function previewOutreach(
       message = hit.message;
       isMockAi = hit.isMockAi;
     } else try {
-      const g = await generateMessage(
-        { id: ctx.lead.id, slug: ctx.lead.slug, primarySource: ctx.lead.primarySource },
-        { name: ctx.company.name, city: ctx.company.city, independent: !ctx.company.isLegalEntity },
-        { criteria: ctx.icp.criteria },
-        { name: ctx.workspace.name, offerDescription: ctx.workspace.offerDescription, senderEmail: ctx.workspace.senderEmail, country: ctx.workspace.country },
-        { ai: deps.ai, channel, recipient, env, recorder: dbCallRecorder(db, ctx.hunt?.id), pitch, sellerName, improvements, cold, general },
-      );
+      const { icp, workspace } = ctx;
+      const write = (over: { cold: typeof cold; general: typeof general }) =>
+        generateMessage(
+          { id: ctx.lead.id, slug: ctx.lead.slug, primarySource: ctx.lead.primarySource },
+          { name: ctx.company.name, city: ctx.company.city, independent: !ctx.company.isLegalEntity },
+          { criteria: icp.criteria },
+          { name: workspace.name, offerDescription: workspace.offerDescription, senderEmail: workspace.senderEmail, country: workspace.country },
+          { ai: deps.ai, channel, recipient, env, recorder: dbCallRecorder(db, ctx.hunt?.id), pitch, sellerName, improvements, ...over },
+        );
+      let g: GeneratedMessage;
+      try {
+        g = await write({ cold, general });
+      } catch (e) {
+        if (!(e instanceof AiError) || !input.templateOnAiError || !generalEmail) throw e;
+        aiError = e.message.slice(0, 200);
+        await recordAiCost(db, { leadId: ctx.lead.id, huntId: ctx.hunt?.id ?? null, usage: e.usage, rates: await loadAiRates(db, e.model), isMock: e.isMock, evidence: `outreach_message ${e.model} (fallo)` });
+        g = await write({ cold: null, general: generalEmail });
+      }
       // F54: the general email is a template (no AI call, nothing to record).
       if (g.model !== "template")
         await recordAiCost(db, {
@@ -371,7 +382,8 @@ export async function previewOutreach(
         senderIdentified: g.senderIdentified,
         replyTo: g.replyTo,
       };
-      previewCache.set(cacheKey, { at: Date.now(), message, isMockAi });
+      // A template written because the AI failed is never cached as the AI draft.
+      if (!aiError) previewCache.set(cacheKey, { at: Date.now(), message, isMockAi });
     } catch (e) {
       if (e instanceof AiError) {
         // The (possibly billed) usage is never lost, even on failure.
@@ -396,6 +408,7 @@ export async function previewOutreach(
     assessment,
     message,
     isMockAi,
+    ...(aiError ? { aiError } : {}),
     from: env.EMAIL_FROM ?? null,
     sendEnabled: sendEnabled(env),
     window: checkSendWindow(now, ctx.country, (await getSendWindow(db)).setting),
@@ -422,6 +435,8 @@ export interface EnqueueInput {
   subject?: string | null;
   /** Edited body from the preview. When omitted a message is generated. */
   body?: string | null;
+  /** F56 · Automatic sends: if the AI fails, send the general template. */
+  templateOnAiError?: boolean;
 }
 
 export interface EnqueueResult {
@@ -431,6 +446,8 @@ export interface EnqueueResult {
   channel: ContactChannel | null;
   blocks: ServiceBlock[];
   note?: string;
+  /** F56 · The AI failed; the general template was queued instead. */
+  aiError?: string;
 }
 
 /**
@@ -487,8 +504,10 @@ export async function enqueue(db: AppDb, input: EnqueueInput, deps: OutreachDeps
 
   let subject = input.subject ?? null;
   let body = input.body ?? null;
+  let aiError: string | null = null;
   if (!body || (channel === "email" && !subject)) {
-    const p = await previewOutreach(db, { leadId: input.leadId, channel }, deps, now);
+    const p = await previewOutreach(db, { leadId: input.leadId, channel, templateOnAiError: input.templateOnAiError }, deps, now);
+    aiError = p.aiError ?? null;
     subject = subject ?? p.message?.subject ?? null;
     body = body ?? p.message?.text ?? null;
   }
@@ -518,6 +537,7 @@ export async function enqueue(db: AppDb, input: EnqueueInput, deps: OutreachDeps
     messageId: row!.id,
     channel,
     blocks: a.blocks,
+    ...(aiError ? { aiError } : {}),
     ...(a.deferrable ? { note: `Fuera de ventana: saldrá cuando abra (${a.nextAllowedAt?.toISOString() ?? "próxima ventana"}).` } : {}),
   };
 }

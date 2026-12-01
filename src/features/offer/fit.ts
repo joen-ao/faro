@@ -1,4 +1,4 @@
-import { isGenericEmail, ownEmailDomain } from "@/features/compliance/email";
+import { isGenericEmail, isPlaceholderEmail, ownEmailDomain } from "@/features/compliance/email";
 import { buildFindings, siteFactsFrom, type CompanyInput, type SourceInput } from "@/features/diagnostic/findings";
 import { fold, isFindingKind, PRIORITY } from "./match";
 import type { FindingKind } from "./schema";
@@ -156,12 +156,11 @@ export function generalEligibility(input: {
   contacts: { type: string; isGeneric?: boolean; value?: string }[];
   /** F55: an independent's email that passed the CRC RNE check recently. */
   rneClearEmail?: boolean;
-}): { ok: true; segment: Segment } | { ok: false; reason: "tipo_no_objetivo" | "correo_no_generico" } {
+}): { ok: true; segment: Segment } | { ok: false; reason: "sin_correo" | "rne_pendiente" } {
   const segment = segmentFor(input.sector) ?? GENERAL_SEGMENT;
-  if (isNotABuyer(input.company.name) || (segment.id === "salud" && isNotAClinic(input.company.name))) return { ok: false, reason: "tipo_no_objetivo" };
   // F55: an independent (natural person) only with an email that passed the RNE check.
-  if (!input.company.isLegalEntity) return input.rneClearEmail ? { ok: true, segment } : { ok: false, reason: "correo_no_generico" };
-  const generic = input.contacts.some((c) => c.type === "email" && c.isGeneric && (c.value === undefined || isGenericEmail(c.value)));
-  if (!generic) return { ok: false, reason: "correo_no_generico" };
-  return { ok: true, segment };
+  if (!input.company.isLegalEntity) return input.rneClearEmail ? { ok: true, segment } : { ok: false, reason: "rne_pendiente" };
+  // F56 (owner's decision): every company with a real email, whatever its type or mailbox. Template addresses never count.
+  const mail = input.contacts.some((c) => c.type === "email" && !isPlaceholderEmail(c.value));
+  return mail ? { ok: true, segment } : { ok: false, reason: "sin_correo" };
 }

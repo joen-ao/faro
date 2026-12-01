@@ -142,6 +142,11 @@ export function DailyOutreachForm(props: {
               ? `No envió: ${SKIPPED[last.skipped] ?? last.skipped}${last.note ? ` (${last.note})` : ""}.`
               : `${last.enqueued} encolados · ${last.sent} enviados · ${last.simulated} simulados · ${last.blocked} bloqueados · ${last.failed} con error.`}
           </p>
+          {last.lastError && (
+            <p role="alert" className="mt-2 text-[var(--faro-danger)]">
+              {last.aiFallback ? `${last.aiFallback} salieron con la plantilla porque la IA falló. ` : ""}Último error: {last.lastError}
+            </p>
+          )}
         </div>
       )}
     </section>
