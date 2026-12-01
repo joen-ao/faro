@@ -1,5 +1,5 @@
-import { inArray, sql } from "drizzle-orm";
-import { rneChecks } from "@/db/schema";
+import { eq, inArray, sql } from "drizzle-orm";
+import { appSettings, rneChecks } from "@/db/schema";
 import type { AppDb } from "@/db/types";
 
 /**
@@ -8,7 +8,11 @@ import type { AppDb } from "@/db/types";
  * individual checks, a bulk CSV check (up to 10.000 values, 3 MB) and an API; the registry updates daily at 2:00 a.m.
  * Faro stores each result and only treats a value as clear while its check is recent.
  */
-export const RNE_MAX_AGE_DAYS = 30;
+/**
+ * F57: the CRC asks to consult "siempre, antes de realizar el envío" because the registry is refreshed every day
+ * (ABC del RNE, answer 32), so a check is good for one day.
+ */
+export const RNE_MAX_AGE_HOURS = 24;
 export const RNE_BULK_MAX = 10_000;
 
 export type RneKind = "email" | "phone";
@@ -26,11 +30,11 @@ export function normalizeRneValue(raw: string): { kind: RneKind; value: string }
   return null;
 }
 
-/** Status of a stored check: clear only when not excluded and checked within `maxAgeDays`. */
-export function statusOf(row: { excluded: boolean; checkedAt: Date } | undefined, now: Date, maxAgeDays = RNE_MAX_AGE_DAYS): RneStatus {
+/** Status of a stored check: clear only when not excluded and checked within `maxAgeHours`. */
+export function statusOf(row: { excluded: boolean; checkedAt: Date } | undefined, now: Date, maxAgeHours = RNE_MAX_AGE_HOURS): RneStatus {
   if (!row) return "pending";
   if (row.excluded) return "excluded";
-  return now.getTime() - row.checkedAt.getTime() <= maxAgeDays * 86_400_000 ? "clear" : "pending";
+  return now.getTime() - row.checkedAt.getTime() <= maxAgeHours * 3_600_000 ? "clear" : "pending";
 }
 
 /** RNE status of each raw value (key = normalized value). Unknown or unparsable values are "pending". */
@@ -52,100 +56,90 @@ export async function rneStatus(db: AppDb, raw: string, now: Date = new Date()):
   return (await rneStatuses(db, [n.value], now)).get(n.value) ?? "pending";
 }
 
-/** CSV for the CRC bulk check: one value per line under a single header (Faro keeps the mapping, not the CRC). */
-export function rneExportCsv(values: string[]): string {
-  const uniq = [...new Set(values.map((v) => normalizeRneValue(v)).filter((n): n is { kind: RneKind; value: string } => !!n).map((n) => (n.kind === "phone" ? n.value.slice(3) : n.value)))];
-  return ["dato", ...uniq.slice(0, RNE_BULK_MAX)].join("\n") + "\n";
+/**
+ * CSV for the CRC bulk check (Manual Consulta Básica y Masiva RNE v2.0): one value per line, no header, no blanks,
+ * emails and phones in separate files; phones are 10 digits.
+ */
+export function rneExportCsv(values: string[], kind: RneKind): string {
+  return rneBatchValues(values, kind)
+    .map((v) => (kind === "phone" ? v.slice(3) : v))
+    .join("\r\n");
+}
+
+function rneBatchValues(values: string[], kind: RneKind): string[] {
+  const norm = values.map((v) => normalizeRneValue(v)).filter((n): n is { kind: RneKind; value: string } => !!n && n.kind === kind && n.value.length <= 100);
+  return [...new Set(norm.map((n) => n.value))].slice(0, RNE_BULK_MAX);
+}
+
+const batchKey = (kind: RneKind) => `rne_batch_${kind}`;
+interface RneBatch {
+  at: string;
+  values: string[];
+}
+
+/**
+ * Starts a consultation: the file for the CRC and, saved with it, the list of values asked about. The CRC answers
+ * only with the values that ARE registered, so that list is what tells who is free.
+ */
+export async function startRneBatch(db: AppDb, kind: RneKind, now: Date = new Date()): Promise<{ csv: string; count: number }> {
+  const values = rneBatchValues((await rnePending(db, now)).values, kind);
+  const value = { at: now.toISOString(), values } satisfies RneBatch as unknown as Record<string, unknown>;
+  await db.insert(appSettings).values({ key: batchKey(kind), value, updatedAt: now }).onConflictDoUpdate({ target: appSettings.key, set: { value, updatedAt: now } });
+  return { csv: rneExportCsv(values, kind), count: values.length };
 }
 
 export interface RneImportResult {
   ok: boolean;
   error?: string;
-  /** Header row as read, to adapt the parser when the CRC format is new to Faro. */
+  /** Header row as read, to adapt the parser if the CRC changes the format. */
   headers?: string[];
   checked: number;
   excluded: number;
-  ignored: number;
 }
 
-function splitCsv(line: string, sep: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let q = false;
-  for (const ch of line) {
-    if (ch === '"') q = !q;
-    else if (ch === sep && !q) {
-      out.push(cur);
-      cur = "";
-    } else cur += ch;
-  }
-  out.push(cur);
-  return out.map((c) => c.trim());
-}
-
-const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
-/** Columns that tell whether a channel is excluded (by name), and cells that mean "yes, excluded". */
-const CHANNEL_COL = /(excluid|exclusion|estado|bloque|restring|sms|mensaje|llamada|voz|correo|email|aplicacion|whatsapp|canal)/;
-const YES = /^(si|s|x|true|1|excluido|excluida|bloqueado|bloqueada|inscrito|inscrita|registrado|registrada|no contactar)$/;
-const NO = /^(no|n|false|0|no excluido|no excluida|libre|no inscrito|no inscrita|no registrado|no registrada|habilitado|habilitada)$/;
+const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const CHANNELS: Record<RneKind, readonly string[]> = { email: ["correo", "aplicaciones"], phone: ["sms", "llamadas", "aplicaciones"] };
 
 /**
- * Reads the result file of the CRC bulk check. Tolerant: any delimiter, one column with the email/phone and one or
- * more columns saying whether it is excluded (per channel or overall). Every value in the file is stored as checked
- * at `checkedAt`. When no exclusion column is recognized nothing is stored and the headers come back, so the file
- * format can be added instead of guessing.
+ * Reads `resultado_excluidos_<fecha>.csv`. It lists only registered values, with one column per channel where
+ * "S" = the person accepts messages and "N" = does not. Any "N" excludes the value (stricter than per channel).
+ * Values of the last batch missing from the file are not registered: clear. Anything unexpected rejects the whole
+ * file, so a wrong upload never clears anyone. `checkedAt` is the batch's time, never later than the consultation.
  */
-export async function importRneResult(db: AppDb, text: string, checkedAt: Date = new Date(), source = "csv"): Promise<RneImportResult> {
-  const lines = text.replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) return { ok: false, error: "El archivo está vacío o no tiene filas.", checked: 0, excluded: 0, ignored: 0 };
-  const sep = [";", ",", "\t", "|"].sort((a, b) => lines[0]!.split(b).length - lines[0]!.split(a).length)[0]!;
-  const headers = splitCsv(lines[0]!, sep);
+export async function importRneResult(db: AppDb, kind: RneKind, text: string, now: Date = new Date()): Promise<RneImportResult> {
+  const fail = (error: string, headers?: string[]): RneImportResult => ({ ok: false, error, checked: 0, excluded: 0, ...(headers ? { headers } : {}) });
+  const [row] = await db.select().from(appSettings).where(eq(appSettings.key, batchKey(kind))).limit(1);
+  const batch = row?.value as unknown as RneBatch | undefined;
+  if (!batch?.values?.length) return fail("Primero descarga el archivo de consulta: Faro necesita saber qué datos se consultaron.");
+  const at = new Date(batch.at);
+  if (now.getTime() - at.getTime() > RNE_MAX_AGE_HOURS * 3_600_000) return fail("La última descarga tiene más de 24 horas. Descarga un archivo nuevo, consúltalo en la CRC y sube ese resultado.");
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return fail("El archivo está vacío. El resultado de la CRC trae una fila de títulos aunque nadie esté inscrito.");
+  const split = (l: string) => l.split(/[;,\t]/).map((c) => c.trim().replace(/^"|"$/g, ""));
+  const headers = split(lines[0]!);
   const fh = headers.map(fold);
-  const statusCols = fh.map((h, i) => (CHANNEL_COL.test(h) ? i : -1)).filter((i) => i >= 0);
-  // A column named "correo"/"telefono" may hold the value itself: decide per row below.
-  const rows: { kind: RneKind; value: string; excluded: boolean; channels: string[] }[] = [];
-  let ignored = 0;
-  let sawStatus = false;
+  const valueCol = kind === "phone" ? fh.findIndex((h) => h.startsWith("telefono") || h.startsWith("numero")) : fh.findIndex((h) => h.startsWith("correo"));
+  const cols = CHANNELS[kind].map((c) => fh.findIndex((h, i) => i !== valueCol && h.includes(c)));
+  if (valueCol < 0 || cols.some((c) => c < 0)) return fail(`Este archivo no parece el resultado de ${kind === "email" ? "correos" : "teléfonos"} de la CRC.`, headers);
+  const asked = new Set(batch.values);
+  const excluded = new Map<string, string[]>();
   for (const line of lines.slice(1)) {
-    const cells = splitCsv(line, sep);
-    let found: { kind: RneKind; value: string } | null = null;
-    let valueCol = -1;
-    cells.forEach((c, i) => {
-      if (!found) {
-        const n = normalizeRneValue(c);
-        if (n) {
-          found = n;
-          valueCol = i;
-        }
-      }
-    });
-    if (!found) {
-      ignored++;
-      continue;
-    }
-    const channels: string[] = [];
-    let anyKnown = false;
-    for (const i of statusCols) {
-      if (i === valueCol || i >= cells.length) continue;
-      const c = fold(cells[i]!);
-      if (YES.test(c)) {
-        anyKnown = true;
-        channels.push(headers[i]!);
-      } else if (NO.test(c)) anyKnown = true;
-    }
-    if (anyKnown) sawStatus = true;
-    rows.push({ ...(found as { kind: RneKind; value: string }), excluded: channels.length > 0, channels });
+    const cells = split(line);
+    const n = normalizeRneValue(cells[valueCol] ?? "");
+    if (!n || n.kind !== kind || !asked.has(n.value)) return fail("El resultado trae datos que no estaban en tu última descarga. Sube el resultado de ese mismo archivo.", headers);
+    const answers = cols.map((c) => fold(cells[c] ?? ""));
+    if (answers.some((x) => x !== "s" && x !== "n")) return fail("El resultado trae un valor distinto de S o N; no se guardó nada.", headers);
+    const out = cols.filter((_, i) => answers[i] === "n").map((c) => headers[c]!);
+    if (out.length) excluded.set(n.value, out);
   }
-  if (!rows.length) return { ok: false, error: "No se encontró ningún correo ni teléfono en el archivo.", headers, checked: 0, excluded: 0, ignored };
-  if (!sawStatus) return { ok: false, error: "No se reconoció la columna que indica si el dato está excluido. Envía este archivo al equipo para adaptar Faro.", headers, checked: 0, excluded: 0, ignored };
+  const rows = batch.values.map((value) => ({ kind, value, excluded: excluded.has(value), channels: excluded.get(value) ?? [], source: "csv", checkedAt: at }));
   for (let i = 0; i < rows.length; i += 500) {
-    const part = rows.slice(i, i + 500).map((r) => ({ ...r, source, checkedAt }));
     await db
       .insert(rneChecks)
-      .values(part)
+      .values(rows.slice(i, i + 500))
       .onConflictDoUpdate({ target: rneChecks.value, set: { excluded: sql`excluded.excluded`, channels: sql`excluded.channels`, source: sql`excluded.source`, checkedAt: sql`excluded.checked_at`, kind: sql`excluded.kind` } });
   }
-  return { ok: true, headers, checked: rows.length, excluded: rows.filter((r) => r.excluded).length, ignored };
+  return { ok: true, checked: rows.length, excluded: excluded.size };
 }
 
 export interface RnePendingSummary {
@@ -154,6 +148,8 @@ export interface RnePendingSummary {
   clear: number;
   excluded: number;
   pending: number;
+  pendingEmails: number;
+  pendingPhones: number;
 }
 
 /**
@@ -180,5 +176,5 @@ export async function rnePending(db: AppDb, now: Date = new Date()): Promise<Rne
   const norm = [...new Set(list.map((v) => normalizeRneValue(v)).filter((n): n is { kind: RneKind; value: string } => !!n && (n.kind === "email" || /^\+573/.test(n.value))).map((n) => n.value))];
   const st = await rneStatuses(db, norm, now);
   const pending = norm.filter((v) => st.get(v) === "pending");
-  return { values: pending, clear: norm.filter((v) => st.get(v) === "clear").length, excluded: norm.filter((v) => st.get(v) === "excluded").length, pending: pending.length };
+  return { values: pending, clear: norm.filter((v) => st.get(v) === "clear").length, excluded: norm.filter((v) => st.get(v) === "excluded").length, pending: pending.length, pendingEmails: pending.filter((v) => v.includes("@")).length, pendingPhones: pending.filter((v) => !v.includes("@")).length };
 }
