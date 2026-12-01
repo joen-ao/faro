@@ -9,9 +9,9 @@ describe("F54 · who gets the general email", () => {
   it("fit legal entity with a generic mailbox, any sector; never non-buyers or personal mailboxes", () => {
     expect(generalEligibility({ sector: "Bioimpresión 3D", company: { name: "Bio SAS", isLegalEntity: true }, contacts: mail })).toMatchObject({ ok: true, segment: { id: "general" } });
     expect(generalEligibility({ sector: "Manufactura", company: { name: "Planta SAS", isLegalEntity: true }, contacts: mail })).toMatchObject({ ok: true, segment: { id: "operaciones" } });
-    expect(generalEligibility({ sector: "Clínicas odontológicas", company: { name: "Hospital San Rafael", isLegalEntity: true }, contacts: mail })).toEqual({ ok: false, reason: "tipo_no_objetivo" });
-    expect(generalEligibility({ sector: "Manufactura", company: { name: "Planta SAS", isLegalEntity: true }, contacts: [{ type: "email", isGeneric: false, value: "juan.perez@gmail.com" }] })).toEqual({ ok: false, reason: "correo_no_generico" });
-    expect(generalEligibility({ sector: "Manufactura", company: { name: "Planta SAS", isLegalEntity: true }, contacts: [{ type: "email", isGeneric: true, value: "support@exampledomain.com" }] })).toEqual({ ok: false, reason: "correo_no_generico" });
+    expect(generalEligibility({ sector: "Clínicas odontológicas", company: { name: "Hospital San Rafael", isLegalEntity: true }, contacts: mail })).toMatchObject({ ok: true }); // F56: any type of company
+    expect(generalEligibility({ sector: "Manufactura", company: { name: "Planta SAS", isLegalEntity: true }, contacts: [{ type: "email", isGeneric: false, value: "juan.perez@gmail.com" }] })).toMatchObject({ ok: true }); // F56: any real mailbox
+    expect(generalEligibility({ sector: "Manufactura", company: { name: "Planta SAS", isLegalEntity: true }, contacts: [{ type: "email", isGeneric: true, value: "support@exampledomain.com" }] })).toEqual({ ok: false, reason: "sin_correo" });
   });
 });
 

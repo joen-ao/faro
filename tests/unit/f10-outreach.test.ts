@@ -253,14 +253,12 @@ describe("real sending path (mock provider, SEND_ENABLED=true)", () => {
     expect(l!.status).toBe("contacted");
   });
 
-  it("blocks unverified legal entities on real sends unless the ICP allows it; shows them as por verificar", async () => {
+  it("F56: unverified legal entities are written to; they still show as por verificar", async () => {
     const { lead } = await mkLead({ registry: false });
     const ctx = await loadLeadContext(db, lead.id);
     const a = await assess(db, ctx, "email", `info@c${n}.example`, SAT_10, envOn);
     expect(a.unverifiedLegal).toBe(true);
-    expect(a.blocks.map((b) => b.rule)).toContain("legal_unverified");
-    const allowed = await assess(db, { ...ctx, allowUnverifiedLegal: true }, "email", `info@c${n}.example`, SAT_10, envOn);
-    expect(allowed.blocks.map((b) => b.rule)).not.toContain("legal_unverified");
+    expect(a.blocks.map((b) => b.rule)).not.toContain("legal_unverified");
     const sim = await assess(db, ctx, "email", `info@c${n}.example`, SAT_10, envOff);
     expect(sim.unverifiedLegal).toBe(true);
     expect(sim.allowed).toBe(true);

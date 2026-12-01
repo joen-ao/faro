@@ -107,4 +107,26 @@ describe("F25 · daily run", () => {
     expect(second.skipped).toBe("quota_reached");
     expect((await getDailyOutreach(db)).lastRun?.skipped).toBe("quota_reached");
   }, 30_000);
+
+  it("F56: when the AI fails it sends the template, reports the error and alerts the team; the open pass reaches every company with an email", async () => {
+    await db.delete(messages);
+    await db.delete(leads);
+    await saveDailyOutreach(db, { enabled: true, emailsPerDay: 10, huntIds: null });
+    const cold = await mk({ score: 90 });
+    const personal = await mk({ score: 60, reviewed: false, email: "gerencia.ventas@e-propia.example" });
+    const found = await mk({ score: 20, reviewed: false });
+    await db.update(leads).set({ status: "found" }).where(eq(leads.id, found));
+    await mk({ legal: false, score: 99 }); // natural person: still needs the RNE
+    const broken = { model: "claude-x", isMock: true, completeRaw: async () => { throw new Error("401 invalid x-api-key"); } };
+    const sent: { to: string; subject: string }[] = [];
+    const email = { isMock: true, send: async (m: { to: string; subject: string }) => (sent.push({ to: m.to, subject: m.subject }), { id: `m${sent.length}` }) };
+    const live = parseEnv({ NEXT_PUBLIC_APP_URL: "https://faro.test", EMAIL_FROM: "Faro <hola@faro.test>", EMAIL_REPLY_TO: "hola@faro.test", SENDER_ADDRESS: "Calle 1", SENDER_LEGAL_NAME: "Mokub", SEND_ENABLED: "true" } as never);
+    const r = await runDailyOutreach(db, { ai: broken, email, env: live } as never, { now: SAT_10, trigger: "cron", concurrency: 1 });
+    expect(r).toMatchObject({ enqueued: 3, blocked: 0, failed: 0, aiFallback: 1, general: 2 });
+    expect(r.lastError).toContain("401");
+    const rows = await db.select().from(messages);
+    expect(new Set(rows.map((m) => m.leadId))).toEqual(new Set([cold, personal, found]));
+    expect(sent.at(-1)).toEqual({ to: "hola@faro.test", subject: "[Faro] El envío diario tuvo errores" });
+    expect(sent).toHaveLength(4);
+  }, 30_000);
 });

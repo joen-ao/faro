@@ -6,7 +6,8 @@ import type { AppDb } from "@/db/types";
 import { checkSendWindow } from "@/features/compliance/windows";
 import { getSendWindow } from "@/features/settings/send-window";
 import { bogotaDayStart } from "@/features/whatsapp/send";
-import { getEnv } from "@/lib/env";
+import { getEnv, type Env } from "@/lib/env";
+import { escapeHtml } from "./email-html";
 import { coldEligibility, enqueue, generalLeadEligibility, loadLeadContext, processQueue, type OutreachDeps } from "./service";
 
 /**
@@ -40,6 +41,10 @@ export interface DailyRunSummary {
   skippedByReason?: Record<string, number>;
   /** F55: independents included (their email passed the RNE check). */
   independents?: number;
+  /** F56 · Emails sent with the general template because the AI failed. */
+  aiFallback?: number;
+  /** F56 · Last error of the run (AI or unexpected), shown in the panel and emailed to the team. */
+  lastError?: string;
 }
 
 export interface StoredDailyOutreach {
@@ -84,23 +89,25 @@ export async function emailsToday(db: AppDb, now: Date): Promise<number> {
  */
 export async function dailyCandidates(db: AppDb, setting: DailyOutreachSetting, limit: number, opts: { requireSite?: boolean } = {}): Promise<string[]> {
   // F48: cold email only to a legal entity's generic mailbox, with a website to review or a Google Maps listing.
-  // F54: the general email (requireSite: false) does not need either.
+  // F56: the general email (requireSite: false) goes to every company with an email, fit first, then found.
   const placesChecked = exists(db.select({ id: companySources.id }).from(companySources).where(and(eq(companySources.companyId, companies.id), eq(companySources.sourceChannel, "google_places"), sql`${companySources.raw} ? 'place_id'`)));
-  const conds = [eq(leads.status, "fit"), eq(leads.isDemo, false), eq(companies.isDemo, false), eq(companies.isLegalEntity, true), eq(contactPoints.isGeneric, true)];
-  if (opts.requireSite !== false) conds.push(or(isNotNull(companies.website), placesChecked)!);
+  const open = opts.requireSite === false;
+  const conds = [inArray(leads.status, open ? ["fit", "found"] : ["fit"]), eq(leads.isDemo, false), eq(companies.isDemo, false), eq(companies.isLegalEntity, true)];
+  if (!open) conds.push(eq(contactPoints.isGeneric, true), or(isNotNull(companies.website), placesChecked)!);
   if (setting.huntIds?.length) conds.push(inArray(leads.huntId, setting.huntIds));
   const touched = db
     .select({ companyId: leads.companyId })
     .from(messages)
     .innerJoin(leads, eq(leads.id, messages.leadId))
-    .where(notInArray(messages.status, ["simulated", "draft"]));
+    // F56: companies blocked only by the removed "legal_unverified" rule are tried again.
+    .where(and(notInArray(messages.status, ["simulated", "draft"]), sql`not (${messages.status} = 'blocked' and coalesce(${messages.blockedByRule}, '') = 'legal_unverified')`));
   const rows = await db
     .select({ leadId: leads.id, companyId: companies.id })
     .from(leads)
     .innerJoin(companies, eq(companies.id, leads.companyId))
     .innerJoin(contactPoints, and(eq(contactPoints.companyId, companies.id), eq(contactPoints.type, "email")))
     .where(and(...conds, notInArray(companies.id, touched)))
-    .orderBy(desc(leads.fitScore), desc(companies.isLegalEntity), desc(contactPoints.isGeneric), leads.createdAt)
+    .orderBy(sql`(${leads.status} = 'fit') desc`, desc(leads.fitScore), desc(companies.isLegalEntity), desc(contactPoints.isGeneric), leads.createdAt)
     .limit(limit * 4);
   const out: string[] = [];
   const seen = new Set<string>();
@@ -143,6 +150,26 @@ export async function independentCandidates(db: AppDb, setting: DailyOutreachSet
   return out;
 }
 
+/**
+ * F56 · Emails the team when an automatic run failed or stopped finding companies. One "no candidates" notice until it
+ * changes; errors are told every run. Never throws: an alert must not break the run.
+ */
+async function alertTeam(deps: OutreachDeps, env: Env, s: DailyRunSummary, prev: DailyRunSummary | null): Promise<void> {
+  const to = env.OWNER_EMAIL ?? env.EMAIL_REPLY_TO;
+  if (s.trigger !== "cron" || env.SEND_ENABLED !== true || !to || !env.EMAIL_FROM) return;
+  const empty = s.skipped === "no_candidates" && prev?.skipped !== "no_candidates";
+  if (!empty && !s.lastError) return;
+  const what = empty ? "No quedan empresas con correo por contactar: hace falta correr búsquedas nuevas." : `${s.sent} enviados, ${s.aiFallback ?? 0} con plantilla porque la IA falló, ${s.failed} con error. Último error: ${s.lastError}`;
+  const text = `Envío diario de Faro\n\n${what}\n\nDetalle: ${env.NEXT_PUBLIC_APP_URL.replace(/\/+$/, "")}/app/settings/envio`;
+  try {
+    await deps.email.send({ to, from: env.EMAIL_FROM, subject: empty ? "[Faro] Se acabaron las empresas por contactar" : "[Faro] El envío diario tuvo errores", text, html: textToAlertHtml(text), idempotencyKey: `faro-daily-${s.at}` });
+  } catch (e) {
+    console.warn("[daily] alert failed", e instanceof Error ? e.message : e);
+  }
+}
+
+const textToAlertHtml = (t: string) => `<div lang="es" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;white-space:pre-line">${escapeHtml(t)}</div>`;
+
 export async function runDailyOutreach(
   db: AppDb,
   deps: OutreachDeps,
@@ -155,6 +182,7 @@ export async function runDailyOutreach(
   const summary: DailyRunSummary = { at: now.toISOString(), trigger: opts.trigger ?? "cron", enqueued: 0, sent: 0, simulated: 0, blocked: 0, failed: 0, sentToday: await emailsToday(db, now) };
   const finish = async (s: DailyRunSummary) => {
     await store(db, { setting, lastRun: s });
+    await alertTeam(deps, env, s, stored.lastRun);
     return s;
   };
   if (!setting.enabled && summary.trigger === "cron") return finish({ ...summary, skipped: "disabled" });
@@ -205,17 +233,29 @@ export async function runDailyOutreach(
   let queued = 0;
   for (let i = 0; i < candidates.length && queued < remaining; i += size) {
     const batch = candidates.slice(i, i + Math.min(size, remaining - queued));
-    const results = await Promise.all(batch.map((leadId) => enqueue(db, { leadId, channel: "email" }, deps, now).catch(() => null)));
+    const results = await Promise.all(
+      batch.map((leadId) => enqueue(db, { leadId, channel: "email", templateOnAiError: true }, deps, now).catch((e: unknown) => ({ status: "error" as const, error: e instanceof Error ? e.message : String(e) }))),
+    );
     for (const r of results) {
-      if (r?.status === "queued") queued++;
-      else summary.blocked++;
+      if (r.status === "queued") {
+        queued++;
+        if (r.aiError) {
+          summary.aiFallback = (summary.aiFallback ?? 0) + 1;
+          summary.lastError = r.aiError;
+        }
+      } else if (r.status === "error") {
+        // F56: an exception is an error, never a compliance block.
+        summary.failed++;
+        summary.lastError = r.error.slice(0, 200);
+      } else summary.blocked++;
     }
   }
   summary.enqueued = queued;
   const q = await processQueue(db, deps, { now, limit: queued });
   summary.sent = q.sent;
   summary.simulated = q.simulated;
-  summary.failed = q.failed;
+  summary.failed += q.failed;
+  if (q.failed) summary.lastError = q.items.find((x) => x.outcome === "failed")?.detail?.slice(0, 200) ?? "El proveedor de correo rechazó el envío.";
   summary.blocked += q.blocked;
   summary.sentToday = await emailsToday(db, now);
   if (env.SEND_ENABLED !== true) summary.note = "SEND_ENABLED=false: los correos se simularon, no salió nada.";
