@@ -27,7 +27,7 @@ export function isGenericEmail(email: string | undefined | null): boolean {
 export const FREE_MAIL_DOMAINS: readonly string[] = ["gmail.com", "googlemail.com", "hotmail.com", "hotmail.es", "outlook.com", "outlook.es", "live.com", "msn.com", "yahoo.com", "yahoo.es", "icloud.com", "me.com", "proton.me", "protonmail.com"];
 
 // Bare example.com/.org is a template; subdomains of example.* (RFC 2606) are the mocks' own test hosts.
-const PLACEHOLDER_DOMAIN = /^example\.(com|org|net)$|(^|\.)(exampledomain\.[a-z.]+|domain\.com|yourdomain\.[a-z.]+|tudominio\.[a-z.]+|email\.com|sentry\.[a-z.]+|sentry-next\.wixpress\.com|wixpress\.com)$/;
+const PLACEHOLDER_DOMAIN = /^example\.(com|org|net)$|(^|\.)(exampledomain\.[a-z.]+|domain\.com|yourdomain\.[a-z.]+|tudominio\.[a-z.]+|email\.com|sentry\.[a-z.]+|sentry-next\.wixpress\.com|wixpress\.com|(misitio|mysite|yoursite|tusitio|yourwebsite|tuweb|yourcompany|tuempresa)\.[a-z.]+)$/;
 const PLACEHOLDER_LOCAL = /^(user|usuario|nombre|correo|test|email|your-?email|tu-?correo)$/;
 
 /** F50 · Template addresses scraped from websites (support@exampledomain.com, user@domain.com): never a real mailbox. */

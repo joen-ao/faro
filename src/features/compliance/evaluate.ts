@@ -80,7 +80,7 @@ export function evaluateOutreach(
     blocks.push({ rule: "rne_pending", message: "Independiente (persona natural): antes de escribirle hay que consultar su dato en el RNE de la CRC (Ley 2300). Hazlo en Configuración → Envío." });
   }
   if (lead.suppressed) blocks.push({ rule: "suppressed", message: "El contacto o su dominio está en la lista de supresión (opt-out): no se contacta nunca más." });
-  if (lead.alreadyContacted) blocks.push({ rule: "already_contacted", message: "Ya se contactó a esta empresa: máximo 1 mensaje por empresa, sin seguimientos." });
+  if (lead.alreadyContacted) blocks.push({ rule: "already_contacted", message: "Ya se contactó a esta empresa o a esta dirección: máximo 1 mensaje por empresa y por dirección, sin seguimientos." });
   if (lead.country === "US" && contact.channel !== "email") {
     blocks.push({ rule: "channel_not_allowed", message: "EE. UU.: solo correo (CAN-SPAM); sin llamadas, SMS ni WhatsApp." });
   }

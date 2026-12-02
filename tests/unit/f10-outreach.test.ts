@@ -333,6 +333,15 @@ describe("blocks", () => {
     expect(r.status).toBe("queued");
   });
 
+  it("F58 · max 1 message per address: a second company with the same mailbox is blocked", async () => {
+    const a = await mkLead({ registry: true, email: "reservas@hotel-f58.example" });
+    const b = await mkLead({ registry: true, email: "Reservas@Hotel-F58.example" });
+    expect((await enqueue(db, { leadId: a.lead.id }, deps(envOff), SAT_10)).status).toBe("queued");
+    const second = await enqueue(db, { leadId: b.lead.id }, deps(envOff), SAT_10);
+    expect(second.status).toBe("blocked");
+    expect(second.blocks.map((x) => x.rule)).toEqual(["already_contacted"]);
+  });
+
   it("max 1 message per company", async () => {
     const a = await mkLead({ registry: true });
     const [h2] = await db.insert(hunts).values({ icpProfileId: icpId }).returning();
