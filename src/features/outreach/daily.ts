@@ -102,7 +102,7 @@ export async function dailyCandidates(db: AppDb, setting: DailyOutreachSetting, 
     // F56: companies blocked only by the removed "legal_unverified" rule are tried again.
     .where(and(notInArray(messages.status, ["simulated", "draft"]), sql`not (${messages.status} = 'blocked' and coalesce(${messages.blockedByRule}, '') = 'legal_unverified')`));
   const rows = await db
-    .select({ leadId: leads.id, companyId: companies.id })
+    .select({ leadId: leads.id, companyId: companies.id, email: contactPoints.value })
     .from(leads)
     .innerJoin(companies, eq(companies.id, leads.companyId))
     .innerJoin(contactPoints, and(eq(contactPoints.companyId, companies.id), eq(contactPoints.type, "email")))
@@ -111,9 +111,13 @@ export async function dailyCandidates(db: AppDb, setting: DailyOutreachSetting, 
     .limit(limit * 4);
   const out: string[] = [];
   const seen = new Set<string>();
+  // F58: one company per address in the same run (the batch runs in parallel, before any message exists).
+  const mails = new Set<string>();
   for (const r of rows) {
-    if (seen.has(r.companyId)) continue;
+    const mail = r.email.trim().toLowerCase();
+    if (seen.has(r.companyId) || mails.has(mail)) continue;
     seen.add(r.companyId);
+    mails.add(mail);
     out.push(r.leadId);
     if (out.length >= limit) break;
   }

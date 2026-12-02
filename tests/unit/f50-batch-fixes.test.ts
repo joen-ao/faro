@@ -46,6 +46,9 @@ describe("F50 · mailboxes", () => {
   it("template addresses are never generic nor a channel", () => {
     expect(isPlaceholderEmail("support@exampledomain.com")).toBe(true);
     expect(isPlaceholderEmail("user@domain.com")).toBe(true);
+    // F58: website-builder template domains seen in December's hunts.
+    for (const e of ["info@misitio.com", "contacto@mysite.com", "info@yoursite.com", "hola@tusitio.co"]) expect(isPlaceholderEmail(e)).toBe(true);
+    expect(isPlaceholderEmail("info@misitioweb-clinica.co")).toBe(false);
     expect(isGenericEmail("support@exampledomain.com")).toBe(false);
     expect(isGenericEmail("info@clinica.co")).toBe(true);
     expect(channelOptions([{ type: "email", value: "support@exampledomain.com", isGeneric: true }], { whatsappEnabled: false, country: "CO" })).toEqual([]);

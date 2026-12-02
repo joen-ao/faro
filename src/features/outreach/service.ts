@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import {
   companies,
   companySources,
@@ -156,15 +156,19 @@ function channelOpts(ctx: LeadContext, env: Env) {
 }
 
 /** Another message of this company is queued/sent/delivered (simulated ones do not count: nothing left). */
-async function companyAlreadyContacted(db: AppDb, companyId: string, excludeMessageId?: string): Promise<boolean> {
+async function companyAlreadyContacted(db: AppDb, companyId: string, recipient: string, excludeMessageId?: string): Promise<boolean> {
+  // F58: max one message per company AND per address: two companies sharing a mailbox (branches of one hotel) get one.
   const rows = await db
     .select({ id: messages.id })
     .from(messages)
     .innerJoin(leads, eq(leads.id, messages.leadId))
     .where(
       and(
-        eq(leads.companyId, companyId),
-        inArray(messages.status, ["queued", "sending", "sent", "delivered"]),
+        or(eq(leads.companyId, companyId), sql`lower(${messages.recipient}) = ${recipient.trim().toLowerCase()}`),
+        // At delivery time only an earlier queued message counts: two queued twins must not block each other.
+        excludeMessageId
+          ? or(inArray(messages.status, ["sending", "sent", "delivered"]), and(eq(messages.status, "queued"), sql`${messages.createdAt} < (select m2.created_at from messages m2 where m2.id = ${excludeMessageId})`))
+          : inArray(messages.status, ["queued", "sending", "sent", "delivered"]),
         ...(excludeMessageId ? [ne(messages.id, excludeMessageId)] : []),
       ),
     )
@@ -201,7 +205,7 @@ export async function assess(
     ...(channel === "whatsapp" ? { phone: value } : {}),
     ...(ctx.company.website ? { domain: ctx.company.website } : {}),
   });
-  const alreadyContacted = await companyAlreadyContacted(db, ctx.company.id, extra.excludeMessageId);
+  const alreadyContacted = await companyAlreadyContacted(db, ctx.company.id, value, extra.excludeMessageId);
   // F55: natural persons are checked against the CRC RNE (Ley 2300) before any message.
   const rne = ctx.company.isLegalEntity ? undefined : await rneStatus(db, value, now);
   const enabled = sendEnabled(env);
