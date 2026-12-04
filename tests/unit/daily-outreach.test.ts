@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { importApolloContacts } from "@/features/import/apollo";
 import { eq } from "drizzle-orm";
 import { companies, companySources, contactPoints, hunts, icpProfiles, leads, messages, workspaces } from "@/db/schema";
 import { seedCostRates } from "@/db/seed";
@@ -106,6 +107,21 @@ describe("F25 · daily run", () => {
     const second = await runDailyOutreach(db, deps, { now: new Date(SAT_10.getTime() + 3600_000) });
     expect(second.skipped).toBe("quota_reached");
     expect((await getDailyOutreach(db)).lastRun?.skipped).toBe("quota_reached");
+  }, 30_000);
+
+  it("F61: imported Apollo contacts get their share of the quota before the finding emails", async () => {
+    await db.delete(messages);
+    await db.delete(leads);
+    await saveDailyOutreach(db, { enabled: true, emailsPerDay: 5, huntIds: null });
+    for (let i = 0; i < 6; i++) await mk({ score: 95 }); // plenty of finding emails
+    const r = await importApolloContacts(db, [1, 2, 3, 4].map((i) => ({ sector: "Firmas de contabilidad e impuestos", name: `Ana ${i} Perez`, title: "Owner", company: `Tax ${i} Group, P.A.`, city: "Miami, Florida", employees: "3", email: `ana${i}@tax${i}.example`, linkedin: "" })));
+    expect(r.created).toBe(4);
+    const s = await runDailyOutreach(db, { ai: createMockAnthropic(), email: createMockEmail(), env }, { now: SAT_10 });
+    expect(s).toMatchObject({ enqueued: 5, imported: 2 });
+    const rows = await db.select({ body: messages.body, subject: messages.subject }).from(messages);
+    const us = rows.filter((m) => m.body.startsWith("Hola, Ana:"));
+    expect(us).toHaveLength(2);
+    expect(us[0]!.subject).toMatch(/^una idea para Tax \d Group$/);
   }, 30_000);
 
   it("F56: when the AI fails it sends the template, reports the error and alerts the team; the open pass reaches every company with an email", async () => {

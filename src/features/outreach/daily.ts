@@ -15,6 +15,8 @@ import { coldEligibility, enqueue, generalLeadEligibility, loadLeadContext, proc
  * with an email, never twice to the same company. Off by default; the team turns it on.
  */
 const KEY = "daily_outreach";
+/** F61 · Share of the daily quota reserved for imported named contacts (Apollo). */
+export const IMPORTED_SHARE = 0.4;
 
 export const dailyOutreachInput = z.object({
   enabled: z.boolean(),
@@ -43,6 +45,8 @@ export interface DailyRunSummary {
   independents?: number;
   /** F56 · Emails sent with the general template because the AI failed. */
   aiFallback?: number;
+  /** F61 · Emails to imported named contacts (Apollo, US). */
+  imported?: number;
   /** F56 · Last error of the run (AI or unexpected), shown in the panel and emailed to the team. */
   lastError?: string;
 }
@@ -87,7 +91,7 @@ export async function emailsToday(db: AppDb, now: Date): Promise<number> {
  * Best-scored leads with an email whose company never got a message. F41: natural persons and personal mailboxes
  * count too; on equal score, legal entities with a generic mailbox go first.
  */
-export async function dailyCandidates(db: AppDb, setting: DailyOutreachSetting, limit: number, opts: { requireSite?: boolean } = {}): Promise<string[]> {
+export async function dailyCandidates(db: AppDb, setting: DailyOutreachSetting, limit: number, opts: { requireSite?: boolean; source?: "apollo" } = {}): Promise<string[]> {
   // F48: cold email only to a legal entity's generic mailbox, with a website to review or a Google Maps listing.
   // F56: the general email (requireSite: false) goes to every company with an email, fit first, then found.
   const placesChecked = exists(db.select({ id: companySources.id }).from(companySources).where(and(eq(companySources.companyId, companies.id), eq(companySources.sourceChannel, "google_places"), sql`${companySources.raw} ? 'place_id'`)));
@@ -95,6 +99,7 @@ export async function dailyCandidates(db: AppDb, setting: DailyOutreachSetting, 
   const conds = [inArray(leads.status, open ? ["fit", "found"] : ["fit"]), eq(leads.isDemo, false), eq(companies.isDemo, false), eq(companies.isLegalEntity, true)];
   if (!open) conds.push(eq(contactPoints.isGeneric, true), or(isNotNull(companies.website), placesChecked)!);
   if (setting.huntIds?.length) conds.push(inArray(leads.huntId, setting.huntIds));
+  if (opts.source) conds.push(eq(leads.primarySource, opts.source));
   const touched = db
     .select({ companyId: leads.companyId })
     .from(messages)
@@ -194,12 +199,24 @@ export async function runDailyOutreach(
   if (!win.allowed) return finish({ ...summary, skipped: "outside_window", note: win.reason });
   const remaining = setting.emailsPerDay - summary.sentToday;
   if (remaining <= 0) return finish({ ...summary, skipped: "quota_reached" });
-  // F48: look further than the quota and keep only leads with a sector offer and a real finding.
-  const pool = await dailyCandidates(db, setting, Math.min(remaining * 10, 1000));
   const candidates: string[] = [];
   const skippedByReason: Record<string, number> = {};
+  // F61: imported named contacts (Apollo, US) get a share of the quota first; otherwise the many finding emails always
+  // fill the day and they would never be reached.
+  const share = Math.min(remaining, Math.ceil(setting.emailsPerDay * IMPORTED_SHARE));
+  for (const leadId of await dailyCandidates(db, setting, share * 3, { requireSite: false, source: "apollo" })) {
+    if (candidates.length >= share) break;
+    const ctx = await loadLeadContext(db, leadId);
+    if (coldEligibility(ctx, now).ok || generalLeadEligibility(ctx).ok) {
+      candidates.push(leadId);
+      summary.imported = (summary.imported ?? 0) + 1;
+    }
+  }
+  // F48: look further than the quota and keep only leads with a sector offer and a real finding.
+  const pool = await dailyCandidates(db, setting, Math.min(remaining * 10, 1000));
   for (const leadId of pool) {
     if (candidates.length >= remaining) break;
+    if (candidates.includes(leadId)) continue;
     const elig = coldEligibility(await loadLeadContext(db, leadId), now);
     if (elig.ok) candidates.push(leadId);
     else skippedByReason[elig.reason] = (skippedByReason[elig.reason] ?? 0) + 1;

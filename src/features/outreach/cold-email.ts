@@ -71,7 +71,8 @@ export function coldPrompt(input: ColdInput, feedback?: string[]): string {
 
 /** Sub-heading words that stay lowercase in a title-cased company name. */
 const SMALL = new Set(["de", "la", "del", "y", "en", "el", "los", "las", "e", "para"]);
-const LEGAL_TAIL = /[\s,]*\b(sociedad por acciones simplificada|s\.?\s?a\.?\s?s\.?|ltda\.?|e\.?\s?u\.?|s\.?\s?a\.?)\s*$/i;
+// F61: US forms too (P.A., PLLC, LLC, LLP, Inc., Corp., P.C.), so "Hoyos & Aguilar, P.A." reads "Hoyos & Aguilar".
+const LEGAL_TAIL = /[\s,]*\b(sociedad por acciones simplificada|s\.?\s?a\.?\s?s\.?|ltda\.?|e\.?\s?u\.?|s\.?\s?a\.?|p\.\s?a\.?|pllc|llc|l\.?l\.?p\.?|inc\.?|corp\.?|p\.\s?c\.?)\s*$/i;
 
 /**
  * F50 · How the company is named in the greeting: no " - branch" tail, no legal suffix (SAS, Ltda, E.U., S.A.),
