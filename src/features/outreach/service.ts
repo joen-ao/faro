@@ -357,7 +357,7 @@ export async function previewOutreach(
       gen?.ok
         ? (() => {
             const services = gen.segment.services.map((id) => catalog.find((s) => s.id === id)).filter((s): s is NonNullable<typeof s> => !!s);
-            return services.length ? { segmentLabel: gen.segment.label, pain: gen.segment.pain, health: gen.segment.id === "salud", services: services.map((s) => ({ id: s.id, name: s.name, outcome: s.outcome, ...(s.proof ? { proof: s.proof } : {}) })) } : null;
+            return services.length ? { segmentId: gen.segment.id, segmentLabel: gen.segment.label, pain: gen.segment.pain, health: gen.segment.id === "salud", services: services.map((s) => ({ id: s.id, name: s.name, outcome: s.outcome, ...(s.proof ? { proof: s.proof } : {}) })) } : null;
           })()
         : null;
     const general = cold ? null : generalEmail;
@@ -374,7 +374,7 @@ export async function previewOutreach(
       const write = (over: { cold: typeof cold; general: typeof general }) =>
         generateMessage(
           { id: ctx.lead.id, slug: ctx.lead.slug, primarySource: ctx.lead.primarySource },
-          { name: ctx.company.name, city: ctx.company.city, independent: !ctx.company.isLegalEntity, contactFirstName: contactFirstName(ctx) },
+          { name: ctx.company.name, city: ctx.company.city, independent: !ctx.company.isLegalEntity, contactFirstName: contactFirstName(ctx), country: ctx.country },
           { criteria: icp.criteria },
           { name: workspace.name, offerDescription: workspace.offerDescription, senderEmail: workspace.senderEmail, country: workspace.country },
           { ai: deps.ai, channel, recipient, env, recorder: dbCallRecorder(db, ctx.hunt?.id), pitch, sellerName, improvements, ...over },

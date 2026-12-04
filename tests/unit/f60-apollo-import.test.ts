@@ -130,6 +130,10 @@ describe("F60 · Apollo contacts (US)", () => {
     );
     expect(p.message?.text).toMatch(/^Hola, Juan:/);
     expect(p.message?.text).toMatch(/Apollo\.io/);
+    // F62: US version, no Colombian number or proof, a reply ask and an English line.
+    expect(p.message?.text).not.toMatch(/\+57|Banco de la República|Pruébelo/);
+    expect(p.message?.text).toContain("Responda este correo y coordinamos.");
+    expect(p.message?.text).toMatch(/In English: we build AI agents that answer your patients/);
     const [src] = await db
       .select()
       .from(companySources)
