@@ -25,6 +25,8 @@ export const sourceChannelEnum = pgEnum("source_channel", [
   "website",
   "meta_ads",
   "sample",
+  /** F60 · Business contacts from the team's Apollo.io account (US). */
+  "apollo",
 ]);
 export const contactChannelEnum = pgEnum("contact_channel", ["email", "web_form", "whatsapp", "dapta_widget"]);
 export const contactPointTypeEnum = pgEnum("contact_point_type", ["email", "phone", "whatsapp", "web_form", "social"]);
