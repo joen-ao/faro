@@ -118,6 +118,22 @@ async function messageByProvider(db: AppDb, data: Record<string, unknown>) {
   return (await db.select().from(messages).where(eq(messages.id, ev.messageId)).limit(1))[0];
 }
 
+/** F59 · Delivery failure notice (bounce) sent back to the team mailbox when Faro sends by SMTP. */
+const BOUNCE_FROM = /^(mailer-daemon|postmaster|mail-daemon|mailerdaemon)@/i;
+const BOUNCE_SUBJECT = /undeliver|delivery status notification|delivery failure|failure notice|returned mail|mail delivery (failed|system)|could not be delivered|no se pudo entregar|no entregado|error de entrega/i;
+export function isBounceNotice(from: string | null, subject: string): boolean {
+  return (!!from && BOUNCE_FROM.test(from)) || BOUNCE_SUBJECT.test(subject);
+}
+
+/** The original message quoted inside a bounce notice: Faro's own Message-ID (`<uuid@domain>`) is the provider id. */
+async function messageInBounce(db: AppDb, text: string) {
+  const ids = new Set<string>();
+  for (const m of text.slice(0, 60_000).matchAll(/<([^<>\s@]{6,100})@[^<>\s]+>/g)) if (m[1]) ids.add(m[1]);
+  if (!ids.size) return undefined;
+  const [m] = await db.select().from(messages).where(inArray(messages.providerId, [...ids].slice(0, 50))).limit(1);
+  return m;
+}
+
 async function leadBySender(db: AppDb, from: string | null) {
   if (!from) return undefined;
   const rows = await db
@@ -209,6 +225,14 @@ async function processEmailEventLocked(db: AppDb, event: z.infer<typeof emailEve
   if (type === "email.received" || type === "reply" || type === "email.reply") {
     if (await hasSvixEvent(db, svixId)) return { handled: "reply", matched: true, duplicate: true };
     const from = addr(data.from);
+    if (isBounceNotice(from, str(data.subject, 500))) {
+      // F59: a bounce is never a reply. Mark the email failed and never write to that address again.
+      const bounced = await messageInBounce(db, `${str(data.text, 60_000)}\n${JSON.stringify(data.headers ?? {})}`);
+      if (!bounced) return { handled: "bounce_unmatched", matched: false };
+      if (bounced.recipient) await suppress(db, bounced.recipient, "rebote duro");
+      await db.update(messages).set({ status: "failed" }).where(eq(messages.id, bounced.id));
+      return { handled: "hard_bounce", matched: true, leadId: bounced.leadId };
+    }
     const msg = await messageByProvider(db, data);
     const lead = (await leadByReplyAddress(db, data, replyDomain)) ?? (await leadById(db, msg?.leadId)) ?? (await leadBySender(db, from));
     if (isUnsubscribeText(`${str(data.subject, 500)}\n${str(data.text, 5000)}`)) {
