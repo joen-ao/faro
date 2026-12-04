@@ -129,6 +129,21 @@ describe("event processing", () => {
     expect(await evs(lead.id, "reply")).toHaveLength(1);
   });
 
+  it("F59 · a bounce notice quoting our Message-ID marks the email failed, suppresses the address and is no reply", async () => {
+    const { lead, msg, email } = await mkLead("contacted");
+    const text = `This message was created automatically by mail delivery software.\n\n${email}: host mx said: 550 5.1.1 user unknown\n\nMessage-ID: <${msg.providerId}@mokub.co>\nSubject: Hola`;
+    const out = await processEmailEvent(db, ev("email.received", { from: "Mail Delivery System <MAILER-DAEMON@smtp.hostinger.com>", subject: "Mail delivery failed: returning message to sender", text }), "svix-b1");
+    expect(out).toMatchObject({ handled: "hard_bounce", matched: true, leadId: lead.id });
+    expect((await db.select().from(messages).where(eq(messages.id, msg.id)))[0]!.status).toBe("failed");
+    expect(await db.select().from(suppression).where(eq(suppression.value, email))).toHaveLength(1);
+    expect(await evs(lead.id, "reply")).toHaveLength(0);
+  });
+
+  it("F59 · an unmatched bounce notice is never recorded as a reply", async () => {
+    const out = await processEmailEvent(db, ev("email.received", { from: "postmaster@otro.co", subject: "Undeliverable: Hola", text: "no se pudo" }), "svix-b2");
+    expect(out).toMatchObject({ handled: "bounce_unmatched", matched: false });
+  });
+
   it("unmatched plain reply is acknowledged without side effects", async () => {
     const out = await processEmailEvent(db, ev("email.received", { from: "nadie@zz.co", text: "hola" }), "svix-r3");
     expect(out).toMatchObject({ matched: false });

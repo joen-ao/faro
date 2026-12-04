@@ -342,6 +342,14 @@ describe("blocks", () => {
     expect(second.blocks.map((x) => x.rule)).toEqual(["already_contacted"]);
   });
 
+  it("F59 · a recipient domain with no mail server is blocked before any AI call", async () => {
+    const a = await mkLead({ registry: true, email: "info@dominio-muerto-f59.example" });
+    const d = { ...deps(envOff), mailDomainOk: async (dom: string) => dom !== "dominio-muerto-f59.example" };
+    const r = await enqueue(db, { leadId: a.lead.id }, d, SAT_10);
+    expect(r.status).toBe("blocked");
+    expect(r.blocks.map((x) => x.rule)).toEqual(["no_mx"]);
+  });
+
   it("max 1 message per company", async () => {
     const a = await mkLead({ registry: true });
     const [h2] = await db.insert(hunts).values({ icpProfileId: icpId }).returning();

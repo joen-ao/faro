@@ -75,6 +75,7 @@ const RULE_LABEL: Record<string, string> = {
   suppressed: "Suprimido",
   outside_window: "Fuera de ventana",
   already_contacted: "Ya contactada",
+  no_mx: "Dominio sin correo",
   channel_not_allowed: "Canal no permitido",
   sender_missing: "Falta remitente",
   sender_address_missing: "Falta dirección",

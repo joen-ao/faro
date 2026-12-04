@@ -14,7 +14,7 @@ import {
 } from "@/db/schema";
 import type { AppDb, Company, CompanySource, ContactChannel, ContactPoint, Hunt, IcpProfile, Lead, Workspace } from "@/db/types";
 import { evaluateOutreach, type BlockRule, type OutreachContact } from "@/features/compliance/evaluate";
-import { isSuppressed } from "@/features/compliance/suppression";
+import { isSuppressed, suppress } from "@/features/compliance/suppression";
 import { checkSendWindow, type Country, type SendWindowSetting } from "@/features/compliance/windows";
 import { getSendWindow } from "@/features/settings/send-window";
 import { suggestionLine, type Recommendation } from "@/features/offer/match";
@@ -30,7 +30,7 @@ import { getEnv, type Env } from "@/lib/env";
 import { channelOptions, optionFor, selectChannel, type ChannelOption } from "./channel";
 import { buildLinks, generateMessage, replyAddress, senderSignature, textToHtml, type GeneratedMessage } from "./generate";
 
-export type OutreachRule = BlockRule | "legal_unverified" | "missing_unsubscribe" | "no_channel" | "channel_unavailable" | "sender_incomplete" | "not_independent";
+export type OutreachRule = BlockRule | "no_mx" | "legal_unverified" | "missing_unsubscribe" | "no_channel" | "channel_unavailable" | "sender_incomplete" | "not_independent";
 
 export interface ServiceBlock {
   rule: OutreachRule;
@@ -42,6 +42,21 @@ export interface OutreachDeps {
   ai: AnthropicAdapter;
   email: EmailAdapter;
   env?: Env;
+  /** F59 · Whether a domain receives mail (MX or A record). Defaults to DNS on real sends; tests inject it. */
+  mailDomainOk?: (domain: string) => Promise<boolean>;
+}
+
+/** F59 · True unless DNS says the domain does not exist or has no mail host. A DNS hiccup never blocks. */
+export async function dnsMailDomainOk(domain: string): Promise<boolean> {
+  const { promises: dns } = await import("node:dns");
+  try {
+    return (await dns.resolveMx(domain)).length > 0;
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code !== "ENOTFOUND" && code !== "ENODATA") return true;
+    // No MX: mail falls back to the A record (RFC 5321).
+    return dns.resolve4(domain).then((a) => a.length > 0, () => false);
+  }
 }
 
 export class OutreachError extends Error {
@@ -501,6 +516,11 @@ export async function enqueue(db: AppDb, input: EnqueueInput, deps: OutreachDeps
     return { leadId: ctx.lead.id, status: "blocked", messageId: row!.id, channel, blocks };
   };
 
+  // F59: a domain without a mail server only bounces (and bounces hurt the sending domain). Checked on real sends.
+  const mailOk = deps.mailDomainOk ?? (env.SEND_ENABLED === true && !deps.email.isMock ? dnsMailDomainOk : null);
+  const domain = recipient.split("@")[1]?.trim().toLowerCase();
+  if (mailOk && domain && !(await mailOk(domain))) return storeBlocked([{ rule: "no_mx", message: `El dominio ${domain} no recibe correo (sin servidor de correo): rebotaría.` }], null, null);
+
   // Gate first, so a blocked lead never costs an AI call. "Outside window" only defers.
   const pre = await assess(db, ctx, channel, recipient, now, env);
   const preBlocking = pre.blocks.filter((b) => b.rule !== "outside_window");
@@ -700,6 +720,8 @@ export async function processQueue(
       // the message stays `sending` for manual review and is never retried automatically.
       const definitive = e instanceof EmailSendError && e.status >= 400 && e.status < 500;
       if (definitive) await db.update(messages).set({ status: "failed" }).where(eq(messages.id, m.id));
+      // F59: the mail server refused the address outright: never write to it again.
+      if (definitive && m.recipient && e instanceof EmailSendError && /^SMTP 5\d\d/.test(e.message)) await suppress(db, m.recipient, "rebote duro");
       result.failed++;
       result.items.push({
         messageId: m.id,

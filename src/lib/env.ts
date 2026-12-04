@@ -39,7 +39,14 @@ export const envSchema = z.object({
   GOOGLE_CSE_CX: optStr,
   /** Hard cap of free-search API calls per calendar month (Brave gives ~1,000 free; past that it bills the card). */
   WEB_SEARCH_MONTHLY_LIMIT: num(900),
+  /** F59: `resend` (API) or `smtp` (the team mailbox, e.g. Hostinger). */
   EMAIL_PROVIDER: strDefault("resend"),
+  SMTP_HOST: strDefault("smtp.hostinger.com"),
+  SMTP_PORT: num(465),
+  /** Mailbox login, normally the same address as EMAIL_FROM. */
+  SMTP_USER: optStr,
+  /** Mailbox password (secret). */
+  SMTP_PASSWORD: optStr,
   RESEND_API_KEY: optStr,
   EMAIL_FROM: optStr,
   EMAIL_REPLY_TO: optStr,
@@ -154,7 +161,7 @@ function hasCredentials(service: Service, env: Env): boolean {
     case "apify":
       return !!env.APIFY_TOKEN;
     case "email":
-      return !!env.RESEND_API_KEY && !!env.EMAIL_FROM;
+      return env.EMAIL_PROVIDER === "smtp" ? !!env.SMTP_USER && !!env.SMTP_PASSWORD && !!env.EMAIL_FROM : !!env.RESEND_API_KEY && !!env.EMAIL_FROM;
     case "overpass":
     case "socrata":
       return true;
