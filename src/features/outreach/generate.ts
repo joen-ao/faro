@@ -22,6 +22,7 @@ export const SOURCE_LABELS: Record<SourceChannel, string> = {
   website: "su sitio web público",
   meta_ads: "una visita a nuestra página",
   sample: "una base de prueba (demostración)",
+  apollo: "Apollo.io (directorio comercial de empresas)",
 };
 
 export interface GenLead {
@@ -34,6 +35,8 @@ export interface GenCompany {
   city?: string | null;
   /** Natural person with a registered business: greeted by name, never "equipo de". */
   independent?: boolean;
+  /** F60 · First name of the named contact (Apollo owner or manager): greeted by name. */
+  contactFirstName?: string | null;
 }
 
 const BUSINESS_NAME = /\b(s\.?a\.?s|ltda|s\.?a|cia|e\.?u|dental|odont\w*|clinic\w*|consultorio|deposito|laboratorio|centro|grupo|servicios|spa|estudio|instituto|fundacion|asociad\w*|inversiones|distribuid\w*|comercializ\w*)\b/i;
@@ -318,7 +321,11 @@ async function generateColdEmail(
   const { diagnosticUrl, optOutUrl, oneClickUrl } = buildLinks(lead, opts.channel, opts.recipient, env);
   const variant = pickVariant(lead.id);
   const sourceLabel = SOURCE_LABELS[lead.primarySource];
-  const greeting = company.independent && isPersonName(company.name) ? `Hola, ${sanitizeCopy(firstName(company.name), 60)}:` : `Hola, equipo de ${input.company}:`;
+  const greeting = company.contactFirstName?.trim()
+    ? `Hola, ${sanitizeCopy(company.contactFirstName, 40)}:`
+    : company.independent && isPersonName(company.name)
+      ? `Hola, ${sanitizeCopy(firstName(company.name), 60)}:`
+      : `Hola, equipo de ${input.company}:`;
   const ev = evidenceFor(opts.cold.finding, opts.cold.health ?? true);
   // F50: the length cap is checked on the assembled email, not only on the model's sentences.
   const assemble = (draft: ColdDraft) =>
@@ -386,7 +393,11 @@ function generateGeneralEmail(
   const replyTo = replyAddress(env, lead.slug, workspace.senderEmail);
   const { diagnosticUrl, optOutUrl, oneClickUrl } = buildLinks(lead, opts.channel, opts.recipient, env);
   const sourceLabel = SOURCE_LABELS[lead.primarySource];
-  const greeting = company.independent && isPersonName(company.name) ? `Hola, ${sanitizeCopy(firstName(company.name), 60)}:` : `Hola, equipo de ${name}:`;
+  const greeting = company.contactFirstName?.trim()
+    ? `Hola, ${sanitizeCopy(company.contactFirstName, 40)}:`
+    : company.independent && isPersonName(company.name)
+      ? `Hola, ${sanitizeCopy(firstName(company.name), 60)}:`
+      : `Hola, equipo de ${name}:`;
   // Catalog names may say "tus"; the email always speaks with "usted".
   const usted = (s: string) => s.replace(/\btus\b/g, "sus").replace(/\btu\b/g, "su");
   const services = opts.general.services.slice(0, 3).map((s) => ({ name: usted(sanitizeCopy(s.name, 80)), outcome: usted(sanitizeCopy(s.outcome, 200)) }));

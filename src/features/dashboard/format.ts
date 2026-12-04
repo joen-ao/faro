@@ -11,6 +11,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   website: "Sitio web",
   meta_ads: "Pauta (Meta)",
   sample: "Muestra",
+  apollo: "Apollo",
 };
 export const CONTACT_LABELS: Record<string, string> = {
   email: "Correo",

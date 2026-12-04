@@ -119,10 +119,18 @@ export async function loadLeadContext(db: AppDb, leadId: string): Promise<LeadCo
     workspace,
     contacts,
     sources,
-    country: toCountry(workspace?.country ?? (typeof criteria.country === "string" ? criteria.country : "CO")),
+    // F60: a hunt's own country (US Apollo contacts) wins over the workspace default.
+    country: toCountry(typeof criteria.country === "string" ? criteria.country : (workspace?.country ?? "CO")),
     legalVerified: sources.some((s) => REGISTRY_CHANNELS.has(s.sourceChannel)),
     allowUnverifiedLegal: criteria.allowUnverifiedLegal === true,
   };
+}
+
+/** F60 · First name of the named contact imported from Apollo, if any. */
+export function contactFirstName(ctx: Pick<LeadContext, "sources">): string | null {
+  const raw = ctx.sources.find((s) => s.sourceChannel === "apollo")?.raw ?? {};
+  const v = (raw as Record<string, unknown>).contact_first_name;
+  return typeof v === "string" && /^[\p{L}' -]{2,40}$/u.test(v.trim()) ? v.trim() : null;
 }
 
 /** Service recommended for the lead from its website findings and the hunt's offer (or the team catalog). */
@@ -366,7 +374,7 @@ export async function previewOutreach(
       const write = (over: { cold: typeof cold; general: typeof general }) =>
         generateMessage(
           { id: ctx.lead.id, slug: ctx.lead.slug, primarySource: ctx.lead.primarySource },
-          { name: ctx.company.name, city: ctx.company.city, independent: !ctx.company.isLegalEntity },
+          { name: ctx.company.name, city: ctx.company.city, independent: !ctx.company.isLegalEntity, contactFirstName: contactFirstName(ctx) },
           { criteria: icp.criteria },
           { name: workspace.name, offerDescription: workspace.offerDescription, senderEmail: workspace.senderEmail, country: workspace.country },
           { ai: deps.ai, channel, recipient, env, recorder: dbCallRecorder(db, ctx.hunt?.id), pitch, sellerName, improvements, ...over },
