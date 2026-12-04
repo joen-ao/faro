@@ -251,9 +251,23 @@ export interface GeneralAssembly {
   optOutUrl: string;
   legal: string;
   seller: string;
-  whatsapp: string;
+  /** F62 · null for US recipients: no Colombian number, replies by email. */
+  whatsapp: string | null;
   person?: { name: string; role?: string | null } | null;
   ps?: string | null;
+  /** F62 · One-line English summary for US recipients. */
+  english?: string | null;
+}
+
+/** F62 · English line of the general email for US recipients, by segment. */
+export function englishSummary(segmentId: string): string {
+  const what =
+    segmentId === "salud"
+      ? "we build AI agents that answer your patients on WhatsApp and book appointments 24/7, even after hours"
+      : segmentId === "contabilidad"
+        ? "we automate repetitive work for accounting firms: recurring client questions, data entry between systems and document lookups"
+        : "we build AI agents and automations so your team stops answering the same questions and copying data by hand";
+  return `In English: ${what}. Reply to this email and we will show you a 20-minute demo.`;
 }
 
 /** Subject of the general email: "una idea para <first words of the company>". */
@@ -273,13 +287,14 @@ const shortOutcome = (s: string) => {
  * with their outcome, the live demo and an interest question. Same signature, P.S. and legal footer as the cold email.
  */
 export function assembleGeneralEmail(a: GeneralAssembly): string {
-  const wa = `WhatsApp +${formatWhatsapp(a.whatsapp)} · mokub.co`;
+  const wa = a.whatsapp ? `WhatsApp +${formatWhatsapp(a.whatsapp)} · mokub.co` : "mokub.co";
   const signature = a.person?.name ? `${a.person.name}\n${a.person.role ? `${a.person.role} · ` : ""}${a.seller}\n${wa}` : `Equipo de ${a.seller}\n${wa}`;
   const list = a.services
     .slice(0, 2)
     .map((s) => `• ${s.name}: ${shortOutcome(s.outcome).charAt(0).toLowerCase()}${shortOutcome(s.outcome).slice(1)}.`)
     .join("\n");
-  const ask = a.person?.name ? `¿Le muestro en 20 minutos cómo se vería en ${a.company}?` : `¿Le mostramos en 20 minutos cómo se vería en ${a.company}?`;
+  const reply = a.whatsapp ? "" : " Responda este correo y coordinamos.";
+  const ask = (a.person?.name ? `¿Le muestro en 20 minutos cómo se vería en ${a.company}?` : `¿Le mostramos en 20 minutos cómo se vería en ${a.company}?`) + reply;
   return [
     a.greeting,
     `Le escribo porque en ${a.seller} trabajamos con ${a.segmentLabel} y vemos mucho esto: ${a.pain}.`,
@@ -288,6 +303,7 @@ export function assembleGeneralEmail(a: GeneralAssembly): string {
     a.proof,
     ask,
     signature,
+    ...(a.english ? [a.english] : []),
     ...(a.ps ? [a.ps] : []),
     `—\n${a.legal}. Le escribimos porque su empresa aparece en ${a.sourceLabel}. Tratamos sus datos según nuestra política (mokub.co/es/politica-de-datos). Para no recibir más correos responda BAJA o use este enlace: ${a.optOutUrl}`,
   ].join("\n\n");

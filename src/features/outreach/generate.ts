@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { assembleGeneralEmail, generalSubject } from "./cold-email";
+import { assembleGeneralEmail, englishSummary, generalSubject } from "./cold-email";
 import { assembleColdEmail, coldPrompt, ColdDraft, displayName, domainOf, fallbackDraft, pickHumor, pickVariant, proofLine, verifyColdDraft, type ColdInput, type Variant } from "./cold-email";
 import { evidenceFor, evidenceLine } from "@/features/offer/evidence";
 import { coldEmailHtml, isColdEmailText, renderEmailHtml } from "./email-html";
@@ -37,6 +37,8 @@ export interface GenCompany {
   independent?: boolean;
   /** F60 · First name of the named contact (Apollo owner or manager): greeted by name. */
   contactFirstName?: string | null;
+  /** F62 · Recipient country (US: email without the Colombian WhatsApp, with an English line). */
+  country?: "CO" | "US";
 }
 
 const BUSINESS_NAME = /\b(s\.?a\.?s|ltda|s\.?a|cia|e\.?u|dental|odont\w*|clinic\w*|consultorio|deposito|laboratorio|centro|grupo|servicios|spa|estudio|instituto|fundacion|asociad\w*|inversiones|distribuid\w*|comercializ\w*)\b/i;
@@ -78,7 +80,7 @@ export interface GenerateOptions {
   /** F48 · Cold email of an eligible lead: the opening finding, the sector's pain and the lead's website. */
   cold?: { finding: FindingKind; pain: string; website: string | null; health?: boolean } | null;
   /** F54 · General services email (no finding): segment label, pain and the segment's services from "Tu oferta". */
-  general?: { segmentLabel: string; pain: string; health: boolean; services: { id: string; name: string; outcome: string; proof?: string }[] } | null;
+  general?: { segmentId?: string; segmentLabel: string; pain: string; health: boolean; services: { id: string; name: string; outcome: string; proof?: string }[] } | null;
 }
 
 export interface GeneratedMessage {
@@ -402,6 +404,7 @@ function generateGeneralEmail(
   const usted = (s: string) => s.replace(/\btus\b/g, "sus").replace(/\btu\b/g, "su");
   const services = opts.general.services.slice(0, 3).map((s) => ({ name: usted(sanitizeCopy(s.name, 80)), outcome: usted(sanitizeCopy(s.outcome, 200)) }));
   const first = opts.general.services[0];
+  const us = company.country === "US";
   const ev = evidenceFor("whatsapp", opts.general.health);
   const text = assembleGeneralEmail({
     greeting,
@@ -410,12 +413,14 @@ function generateGeneralEmail(
     pain: sanitizeCopy(opts.general.pain, 240),
     evidence: ev ? evidenceLine(ev) : null,
     services,
-    proof: proofLine({ id: first?.id ?? "agentes-ia", proof: first?.proof ? sanitizeCopy(first.proof, 200) : undefined }, env.NEXT_PUBLIC_WHATSAPP_NUMBER),
+    // F62: US recipients get no Colombian proof or number; they reply by email.
+    proof: us ? "Más de 15 proyectos de IA y automatización en producción." : proofLine({ id: first?.id ?? "agentes-ia", proof: first?.proof ? sanitizeCopy(first.proof, 200) : undefined }, env.NEXT_PUBLIC_WHATSAPP_NUMBER),
     sourceLabel,
     optOutUrl,
     legal: [env.SENDER_LEGAL_NAME?.trim() || seller, env.SENDER_ADDRESS?.trim()].filter(Boolean).join(", "),
     seller,
-    whatsapp: env.NEXT_PUBLIC_WHATSAPP_NUMBER,
+    whatsapp: us ? null : env.NEXT_PUBLIC_WHATSAPP_NUMBER,
+    english: us ? englishSummary(opts.general.segmentId ?? "general") : null,
     person: env.SENDER_PERSON_NAME?.trim() ? { name: sanitizeCopy(env.SENDER_PERSON_NAME, 60), role: env.SENDER_PERSON_ROLE?.trim() ? sanitizeCopy(env.SENDER_PERSON_ROLE, 60) : null } : null,
     ps: pickHumor(lead.id, true),
   });
